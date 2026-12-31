@@ -4,6 +4,7 @@
   "shops": [
     {"name":"Bones","initial_good":"Bone"},
     {"name":"SeaksHay","initial_good":"Hay Bale"},
+    {"name":"RawMuttonIN","initial_good":"Raw Mutton"},
     {"name":"Valuables","initial_good":"Blaze Powder"},
     {"name":"Bis","initial_good":"Leather"},
     {"name":"Enchant","initial_good":"Lapis Lazuli"},
