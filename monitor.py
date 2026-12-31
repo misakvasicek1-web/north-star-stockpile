@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import datetime as dt
 import json
 import os
@@ -25,7 +26,7 @@ def fetch_market():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         try:
-            page = browser.new_page()
+            page = browser.new_page(timezone_id="UTC", locale="en-GB")
             page.goto(MARKET_URL, wait_until="domcontentloaded", timeout=60_000)
             page.wait_for_selector("#mk-items tr.mk-row", timeout=60_000)
             return page.evaluate((ROOT / "scan.js").read_text(encoding="utf-8"))
@@ -70,7 +71,64 @@ def choose_shop(rows, name, preferred_region):
     return matches[0], None
 
 
-def prepare_report(config, scan, old):
+
+def sale_time(text, now):
+    """Parse the market's English, minute-resolution date in browser UTC."""
+    match = re.fullmatch(r"(\d{1,2})\s+([A-Za-z]{3}),\s*(\d{1,2}):(\d{2})", str(text).strip())
+    if not match:
+        return None
+    d, month, hour, minute = match.groups()
+    months = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+    if month.lower() not in months:
+        return None
+    for year in (now.year, now.year - 1):
+        try:
+            candidate = dt.datetime(year, months.index(month.lower()) + 1,
+                                    int(d), int(hour), int(minute), tzinfo=dt.timezone.utc)
+        except ValueError:
+            continue
+        if candidate <= now:
+            return candidate
+    return None
+
+
+def recorded_sales(config, scan, old, state, now):
+    """Count only independently reported sales, not stock reductions."""
+    if "trades" not in scan:
+        return []
+    if scan.get("trade_tables") == 0:
+        return ["**Recorded sales · last ~4 hours**", "⚠️ No public trade tables could be read; sales are unverified."]
+    cutoff = (now - dt.timedelta(hours=4)).replace(second=0, microsecond=0)
+    watched = {norm(e["name"]): e["name"] for e in config["shops"]}
+    totals = defaultdict(int)
+    invalid = 0
+    for sale in scan["trades"]:
+        key = norm(sale.get("name"))
+        if key not in watched:
+            continue
+        region = (state.get(key, {}).get("region") or old.get(key, {}).get("region")
+                  or config.get("preferred_region"))
+        if not region or norm(sale.get("region")) != norm(region):
+            continue
+        quantity = sale.get("quantity")
+        stamp = sale_time(sale.get("when"), now)
+        if stamp is None or not isinstance(quantity, int) or quantity <= 0 or not sale.get("good"):
+            invalid += 1
+            continue
+        if cutoff <= stamp <= now:
+            totals[(key, sale["good"])] += quantity
+    lines = ["**Recorded sales · last ~4 hours**"]
+    if totals:
+        for (key, good), qty in sorted(totals.items(), key=lambda pair: (list(watched).index(pair[0][0]), pair[0][1])):
+            lines.append(f"💰 `{clean_discord(watched[key])}` — {clean_discord(good)} — **at least {qty:,} sold**")
+    else:
+        lines.append("No sales found in the published recent trades.")
+    lines.append("ℹ️ Market shows up to 10 latest trades per item; actual sales can be higher. Stock changes are separate.")
+    if invalid or scan.get("trade_warnings") or scan.get("failures"):
+        lines.append("⚠️ Some trade data could not be verified.")
+    return lines
+
+def prepare_report(config, scan, old, now=None):
     state = dict(old)
     lines = []
     changes = []
@@ -128,7 +186,8 @@ def prepare_report(config, scan, old):
         state[key] = {"good":good, "mode":mode, "stock":qty, "status":status, "region":match["region"]}
     # Remove entries that were intentionally removed from the configured watchlist.
     state = {norm(e["name"]):state[norm(e["name"])] for e in config["shops"] if norm(e["name"]) in state}
-    now = dt.datetime.now(ZoneInfo("Europe/Prague"))
+    now_utc = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
+    now = now_utc.astimezone(ZoneInfo("Europe/Prague"))
     header = [
         "## 📦 North Star Stockpile Report",
         f"{now:%d %b %Y, %H:%M %Z} · {len(lines)} watched shops",
@@ -138,6 +197,7 @@ def prepare_report(config, scan, old):
         header.append(f"⚠️ Partial scan: {len(scan['failures'])} item pages could not be verified. Missing shops are not marked as sold out.")
     if changes:
         header.extend(["**Goods / trading changes**", *changes])
+    header.extend(recorded_sales(config, scan, old, state, now_utc))
     header.append("**Current stockpile**")
     return header+lines, state
 

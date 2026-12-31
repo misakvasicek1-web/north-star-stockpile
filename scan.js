@@ -10,6 +10,9 @@ async () => {
   if (!names.length) throw new Error("No market items found");
   const results = [];
   const failures = [];
+  const trades = [];
+  let tradeTables = 0;
+  const tradeWarnings = [];
   const rowFor = name => [...document.querySelectorAll("#mk-items tr.mk-row")]
     .find(r => clean(r.querySelector(".mk-c-item b")?.innerText) === name);
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -52,11 +55,33 @@ async () => {
         }
       }
     }
+    // Read the public Latest trades table while this item is expanded.
+    const tradeTable = [...(detail?.querySelectorAll("table.mk-numtable") || [])].find(t => {
+      const h = [...(t.rows[0]?.cells || [])].map(c => clean(c.innerText).toLowerCase());
+      return ["when", "trade", "shop"].every(k => h.includes(k));
+    });
+    if (tradeTable) {
+      tradeTables++;
+      const tradeHeader = [...tradeTable.rows[0].cells].map(c => clean(c.innerText).toLowerCase());
+      for (const tr of [...tradeTable.rows].slice(1)) {
+        const val = k => clean(tr.cells[tradeHeader.indexOf(k)]?.innerText);
+        const trade = val("trade");
+        if (!/^Shop sold\b/i.test(trade)) continue;
+        const amount = trade.match(/^Shop sold\s+([\d,\s]+)$/i);
+        const shop = val("shop").match(/^(.*?)\s*\(([^()]*)\)$/);
+        if (!amount || !shop || !val("when")) {
+          tradeWarnings.push(item + ": unrecognized sale row");
+          continue;
+        }
+        trades.push({good:item, name:clean(shop[1]), region:clean(shop[2]),
+          quantity:Number(amount[1].replace(/[,\s]/g,"")), when:val("when")});
+      }
+    }
     // Yield to the page so its normal updates can run.
     await pause(0);
   }
   const finalStatus = statusText();
   if (!/^Live\b/i.test(finalStatus)) throw new Error("Market stopped being live: " + finalStatus);
   if (!results.length) throw new Error("No shop records collected");
-  return {rows:results, failures, scanned_items:names.length, status:finalStatus.split("\n")[0]};
+  return {rows:results, trades, trade_tables:tradeTables, trade_warnings:tradeWarnings, failures, scanned_items:names.length, status:finalStatus.split("\n")[0]};
 }
