@@ -1,0 +1,47 @@
+name: North Star Stockpile Report
+on:
+  schedule:
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stockpile-monitor
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore previous stock report
+        uses: actions/cache/restore@v4
+        with:
+          path: .monitor-state.json
+          key: stockpile-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            stockpile-state-v1-
+
+      - name: Install browser
+        run: |
+          python -m pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Check stocks and post report
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python monitor.py
+
+      - name: Save stock report
+        uses: actions/cache/save@v4
+        with:
+          path: .monitor-state.json
+          key: stockpile-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
